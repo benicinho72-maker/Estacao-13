@@ -39,6 +39,172 @@ jobs:
           PY
           mkdir -p game/qa_artifacts
           (cd game && zip -qr qa_artifacts/Estacao_13_v03.zip project.godot main.tscn scripts assets tests README.md)
+      - name: Upgrade creature, environments and performance instrumentation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("game/scripts/game.gd")
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert a in s,a
+              s=s.replace(a,b,1)
+          rep("var eye_mat: StandardMaterial3D", """var eye_mat: StandardMaterial3D
+          var creature_body: Node3D
+          var creature_head: Node3D
+          var creature_forearms: Array[Node3D] = []
+          var light_timer := 0.0
+          var frame_samples: Array[float] = []
+          var perf_timer := 0.0
+          var perf_draws: Array[float] = []
+          var perf_triangles: Array[float] = []""")
+          rep("env.fog_density = 0.018","env.fog_density = 0.011")
+          rep("mats.skin = material(Color(0.17,0.19,0.18), \"wall\")", """mats.skin = material(Color(0.27,0.30,0.28), "wall")
+          	mats.suit = material(Color(0.29,0.32,0.27), "wood")
+          	mats.visor = material(Color(0.08,0.10,0.095))
+          	mats.visor.roughness = 0.35
+          	mats.trim = material(Color(0.41,0.40,0.32), "metal")
+          	mats.warning = material(Color(0.66,0.42,0.14))""")
+          rep("eye_mat = material(Color(0.93,0.78,0.47), \"\", 2.2)", "eye_mat = material(Color(0.85,0.72,0.40), \"\", 0.7)")
+          rep("shape.radial_segments = 12","shape.radial_segments = 10")
+          rep("shape.rings = 6","shape.rings = 5")
+          rep("var k := str(mesh.size)+\":\"+str(m.material_override.get_instance_id())", "var k := str(mesh.size)+\":\"+str(m.material_override.get_instance_id())+\":\"+str(Vector2i(floori(m.position.x/13.5),floori(m.position.z/13.5)))")
+          rep("box(self,p+offset+Vector3(0,0.18,0),Vector3(s.x+0.04,0.28,s.z+0.04),mats.metal).add_to_group(\"wall_batch\")", """box(self,p+offset+Vector3(0,0.18,0),Vector3(s.x+0.04,0.28,s.z+0.04),mats.metal).add_to_group("wall_batch")
+          					box(self,p+offset+Vector3(0,1.10,0),Vector3(s.x+0.055,0.12,s.z+0.055),mats.trim).add_to_group("wall_batch")
+          					if (x+z)%3 == 0:
+          						var rib_size := Vector3(0.22,2.65,0.12) if d.x != 0 else Vector3(0.12,2.65,0.22)
+          						box(self,p+offset+Vector3(0,1.48,0),rib_size,mats.metal).add_to_group("wall_batch")""")
+          rep("if (x+z*3)%13 == 0:", """if (x+z)%5 == 0:
+          				box(self,p+Vector3(0,2.83,0),Vector3(2.45,0.13,0.20),mats.metal).add_to_group("wall_batch")
+          			if (x+z*3)%13 == 0:""")
+          rep("lamp(p+Vector3(0,2.55,0),Color(0.78,0.72,0.56),0.55,4.8)","room_lights.append(lamp(p+Vector3(0,2.55,0),Color(0.78,0.72,0.56),0.75,4.8))")
+          rep("box(self,p+Vector3(0,1.35,0.28),Vector3(0.38,0.2,0.06),mats.amber)", """box(self,p+Vector3(0,1.35,0.28),Vector3(0.38,0.2,0.06),mats.amber)
+          			for i in range(3):
+          				box(self,p+Vector3(-0.18+i*0.18,1.08,0.28),Vector3(0.09,0.12,0.06),mats.black)
+          			box(self,p+Vector3(0,0.62,0.28),Vector3(0.45,0.27,0.06),mats.trim)""")
+          rep("box(self,p+Vector3(0,0.87,0),Vector3(0.17,0.15,0.42),mats.amber)", "box(self,p+Vector3(0,0.87,0),Vector3(0.17,0.15,0.42),mats.amber)")
+          rep("torch.light_energy = 2.35","torch.light_energy = 2.75")
+          rep("torch.spot_angle = 36","torch.spot_angle = 40")
+          a=s.index("func build_monster() -> void:")
+          b=s.index("\nfunc audio(",a)
+          s=s[:a]+"""# A tapered, irregular mesh with continuous cross sections instead of a chain of balls.
+          func sculpt(parent: Node3D, at: Vector3, rings: Array, mat: Material, sides: int = 12) -> MeshInstance3D:
+          	var st := SurfaceTool.new()
+          	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+          	var points: Array[Vector3] = []
+          	for r: Array in rings:
+          		for j in range(sides):
+          			var angle: float = TAU*float(j)/float(sides)
+          			var detail: float = 1.0 + 0.065*sin(angle*3.0+float(r[0])*4.0)
+          			points.append(Vector3(cos(angle)*float(r[1])*detail,float(r[0]),sin(angle)*float(r[2])*detail+float(r[3])))
+          	for i in range(rings.size()-1):
+          		for j in range(sides):
+          			var k := (j+1)%sides
+          			for index in [i*sides+j,(i+1)*sides+j,i*sides+k,i*sides+k,(i+1)*sides+j,(i+1)*sides+k]:
+          				var v: Vector3 = points[index]
+          				st.set_uv(Vector2(float(index%sides)/float(sides),v.y))
+          				st.add_vertex(v)
+          	st.generate_normals()
+          	var mesh := MeshInstance3D.new()
+          	mesh.mesh = st.commit()
+          	mesh.material_override = mat
+          	parent.add_child(mesh)
+          	mesh.position = at
+          	return mesh
+          
+          func build_monster() -> void:
+          	monster = Node3D.new()
+          	add_child(monster)
+          	monster.position = cell_pos(as_cell(layout.monster))
+          	# The specimen is a distorted maintenance worker silhouette, not a cartoon skeleton.
+          	mats.suit.cull_mode = BaseMaterial3D.CULL_DISABLED
+          	mats.skin.cull_mode = BaseMaterial3D.CULL_DISABLED
+          	mats.trim.cull_mode = BaseMaterial3D.CULL_DISABLED
+          	var hips := joint(monster,Vector3(0,1.12,0))
+          	sculpt(hips,Vector3.ZERO,[[-0.19,0.10,0.10,0.0],[-0.12,0.24,0.17,0.0],[0.12,0.24,0.18,0.0],[0.19,0.14,0.11,0.0]],mats.suit)
+          	creature_body = joint(hips,Vector3(0,0.12,0))
+          	creature_body.rotation.x = 0.28
+          	sculpt(creature_body,Vector3.ZERO,[[0.0,0.17,0.15,0.0],[0.16,0.23,0.18,0.0],[0.38,0.29,0.19,-0.02],[0.62,0.39,0.23,-0.04],[0.79,0.31,0.19,-0.06],[0.91,0.13,0.12,-0.02]],mats.suit)
+          	box(creature_body,Vector3(-0.13,0.60,0.20),Vector3(0.16,0.12,0.035),mats.warning)
+          	for side in [-1,1]:
+          		var strap := box(creature_body,Vector3(side*0.20,0.49,0.18),Vector3(0.07,0.66,0.055),mats.black)
+          		strap.rotation.z = side*0.12
+          	box(creature_body,Vector3(0,0.12,0.12),Vector3(0.44,0.09,0.15),mats.black)
+          	box(creature_body,Vector3(0,0.12,0.215),Vector3(0.12,0.07,0.035),mats.trim)
+          	sculpt(creature_body,Vector3(0,0.86,-0.01),[[0.0,0.14,0.12,0.0],[0.22,0.09,0.09,0.08],[0.34,0.12,0.10,0.10]],mats.skin)
+          	creature_head = joint(creature_body,Vector3(0.025,1.09,0.10))
+          	creature_head.rotation.z = 0.14
+          	sculpt(creature_head,Vector3.ZERO,[[-0.16,0.07,0.08,0.02],[-0.10,0.15,0.13,0.02],[0.02,0.20,0.16,0.0],[0.17,0.19,0.15,-0.01],[0.27,0.10,0.10,-0.015],[0.29,0.015,0.015,0.0]],mats.trim,16)
+          	# Obscured face, narrow optical aperture and asymmetric respirator.
+          	var visor := box(creature_head,Vector3(0,0.085,0.147),Vector3(0.30,0.115,0.065),mats.visor)
+          	visor.rotation.z = -0.07
+          	box(creature_head,Vector3(-0.069,0.09,0.184),Vector3(0.064,0.017,0.008),eye_mat)
+          	var mask := box(creature_head,Vector3(0,-0.055,0.135),Vector3(0.20,0.13,0.11),mats.black)
+          	mask.rotation.z = 0.12
+          	for j in range(3):
+          		box(creature_head,Vector3(-0.055+j*0.055,-0.055,0.196),Vector3(0.018,0.065,0.009),mats.trim)
+          	for side in [-1,1]:
+          		var arm := joint(creature_body,Vector3(side*0.32,0.72,-0.03))
+          		arm.rotation.z = side*0.19
+          		sculpt(arm,Vector3.ZERO,[[-0.72,0.07,0.07,0.0],[-0.48,0.10,0.11,0.0],[-0.19,0.16,0.14,0.0],[0.05,0.14,0.13,0.0]],mats.suit)
+          		var elbow := joint(arm,Vector3(0,-0.69,0.0))
+          		elbow.rotation.x = -0.25
+          		sculpt(elbow,Vector3.ZERO,[[-0.72,0.055,0.045,0.0],[-0.52,0.07,0.065,0.0],[-0.13,0.105,0.09,0.0],[0.04,0.075,0.07,0.0]],mats.skin)
+          		sculpt(elbow,Vector3(0,-0.72,0),[[-0.16,0.055,0.035,0.02],[-0.04,0.085,0.05,0.0],[0.04,0.055,0.04,0.0]],mats.black)
+          		for j in range(4):
+          			var finger := joint(elbow,Vector3((j-1.5)*0.044,-0.84,0.0))
+          			finger.rotation.x = 0.22+float(j)*0.08
+          			sculpt(finger,Vector3.ZERO,[[-0.18,0.006,0.007,0.03],[-0.08,0.017,0.016,0.0],[0.0,0.020,0.016,0.0]],mats.skin,6)
+          		var leg := joint(hips,Vector3(side*0.17,-0.05,0.0))
+          		sculpt(leg,Vector3.ZERO,[[-0.60,0.10,0.10,0.0],[-0.32,0.13,0.13,0.0],[0.04,0.16,0.14,0.0]],mats.suit)
+          		var knee := joint(leg,Vector3(0,-0.57,0.0))
+          		sculpt(knee,Vector3.ZERO,[[-0.43,0.075,0.08,0.0],[-0.22,0.10,0.095,0.0],[0.03,0.10,0.10,0.0]],mats.suit)
+          		box(knee,Vector3(0,-0.46,0.10),Vector3(0.21,0.14,0.36),mats.black)
+          		limbs.append(arm)
+          		limbs.append(leg)
+          		limbs.append(knee)
+          		creature_forearms.append(elbow)
+          """+s[b:]
+          rep("func _physics_process(dt: float) -> void:", """func _process(dt: float) -> void:
+          	if not qa or not active or ended or clock < 2.0:
+          		return
+          	frame_samples.append(dt*1000.0)
+          	perf_timer += dt
+          	if perf_timer >= 1.0:
+          		perf_timer = 0.0
+          		perf_draws.append(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+          		perf_triangles.append(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+          
+          func _physics_process(dt: float) -> void:""")
+          rep("clock += dt","""clock += dt
+          	light_timer -= dt
+          	if light_timer <= 0.0:
+          		light_timer = 0.30
+          		for l: OmniLight3D in room_lights:
+          			var distance: float = l.global_position.distance_to(player.global_position)
+          			l.visible = distance < (13.0 if l.visible else 11.5)""")
+          rep("limbs[i*3].rotation.x = swing*0.65-0.2", """limbs[i*3].rotation.x = swing*0.7-0.38
+          		creature_forearms[i].rotation.x = -0.32-absf(swing)*0.45""")
+          rep("limbs[i*3+2].rotation.x = maxf(0,swing)*0.7", """limbs[i*3+2].rotation.x = maxf(0,swing)*0.7
+          	creature_body.rotation.z = sin(phase*0.5)*0.065
+          	creature_body.position.y = 0.12+absf(sin(phase))*0.035
+          	creature_head.rotation.z = 0.14+sin(phase*0.3)*0.06""")
+          rep('print("QA failures: ",qa_failures)', """if not frame_samples.is_empty():
+          		frame_samples.sort()
+          		var mean_ms: float = 0.0
+          		for ms in frame_samples:
+          			mean_ms += ms
+          		mean_ms /= float(frame_samples.size())
+          		var p95: float = frame_samples[mini(frame_samples.size()-1,int(float(frame_samples.size())*0.95))]
+          		var perf := {"mean_fps":1000.0/maxf(mean_ms,0.001),"p95_frame_ms":p95,"frames":frame_samples.size(),"peak_draw_calls":perf_draws.max() if not perf_draws.is_empty() else 0.0,"peak_primitives":perf_triangles.max() if not perf_triangles.is_empty() else 0.0}
+          		print("QA PERFORMANCE ",JSON.stringify(perf))
+          		var out := FileAccess.open(qa_dir.path_join("performance.json"),FileAccess.WRITE)
+          		if out:
+          			out.store_string(JSON.stringify(perf,"  "))
+          	print("QA failures: ",qa_failures)""")
+          p.write_text(s)
+          PY
+          (cd game && zip -qr qa_artifacts/Estacao_13_v05.zip project.godot main.tscn scripts assets tests README.md)
       - name: Install engine and virtual display
         run: |
           sudo apt-get update -qq
@@ -64,7 +230,7 @@ jobs:
             set -o pipefail
             ffmpeg -y -f x11grab -video_size 960x540 -framerate 15 -i "$DISPLAY" -c:v libx264 -preset ultrafast -pix_fmt yuv420p qa_artifacts/playtest.mp4 >qa_artifacts/ffmpeg.log 2>&1 &
             recorder=$!
-            timeout 240 godot --audio-driver Dummy --path . --rendering-method gl_compatibility --rendering-driver opengl3 --resolution 960x540 --fullscreen -- --qa 2>&1 | tee qa_artifacts/playtest.log
+            timeout 360 godot --audio-driver Dummy --path . --rendering-method gl_compatibility --rendering-driver opengl3 --resolution 960x540 --fullscreen -- --qa 2>&1 | tee qa_artifacts/playtest.log
             result=${PIPESTATUS[0]}
             kill -INT "$recorder" 2>/dev/null || true
             wait "$recorder" || true
