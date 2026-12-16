@@ -20,6 +20,25 @@ jobs:
           test -n "$archive" || { echo "Upload the project ZIP to the repository root first."; exit 1; }
           unzip -q "$archive" -d game
           test -f game/project.godot
+      - name: Apply v0.3 game fixes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("game/scripts/game.gd")
+          s = p.read_text()
+          edits = [
+              ("box(self,p+Vector3(i*2.7,0.35,-0.8),Vector3(0.85,0.7,0.8),mats.wood,true)", "box(self,p+Vector3(-0.9,0.35,i*2.7),Vector3(0.65,0.7,0.8),mats.wood,true)"),
+              ("env.ambient_light_energy = 0.48", "env.ambient_light_energy = 0.64"),
+              ("Color(0.56,0.77,0.68),0.85,6.2", "Color(0.56,0.77,0.68),1.05,6.2"),
+          ]
+          for old, new in edits:
+              if old not in s and new not in s:
+                  raise RuntimeError("Expected source not found: " + old)
+              s = s.replace(old, new)
+          p.write_text(s)
+          PY
+          mkdir -p game/qa_artifacts
+          (cd game && zip -qr qa_artifacts/Estacao_13_v03.zip project.godot main.tscn scripts assets tests README.md)
       - name: Install engine and virtual display
         run: |
           sudo apt-get update -qq
@@ -42,9 +61,10 @@ jobs:
         run: |
           set -o pipefail
           xvfb-run -a -s '-screen 0 960x540x24' bash -c '
+            set -o pipefail
             ffmpeg -y -f x11grab -video_size 960x540 -framerate 15 -i "$DISPLAY" -c:v libx264 -preset ultrafast -pix_fmt yuv420p qa_artifacts/playtest.mp4 >qa_artifacts/ffmpeg.log 2>&1 &
             recorder=$!
-            timeout 240 godot --path . --rendering-method gl_compatibility --rendering-driver opengl3 --resolution 960x540 --fullscreen -- --qa 2>&1 | tee qa_artifacts/playtest.log
+            timeout 240 godot --audio-driver Dummy --path . --rendering-method gl_compatibility --rendering-driver opengl3 --resolution 960x540 --fullscreen -- --qa 2>&1 | tee qa_artifacts/playtest.log
             result=${PIPESTATUS[0]}
             kill -INT "$recorder" 2>/dev/null || true
             wait "$recorder" || true
